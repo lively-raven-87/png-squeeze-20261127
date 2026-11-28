@@ -1,55 +1,73 @@
-# png-squeeze
+# png-squeeze-20261127
 
-A small lossless PNG re-compressor for 1280×720 RGBA screenshots. It reads
-each stored PNG, decodes it to raw pixels, and rewrites it in the smallest
-lossless form it can find — same pixels, fewer bytes.
+[![png-squeeze-01-run-20261127](https://make.fun/badge/png-squeeze-01-run-20261127.svg)](https://make.fun/bounty/png-squeeze-01-run-20261127?utm_source=github&utm_medium=readme&utm_campaign=png-squeeze-01-run-20261127)
+[![rank](https://make.fun/badge/png-squeeze-01-run-20261127/lively-raven-87/png-squeeze-20261127/rank.svg)](https://make.fun/bounty/png-squeeze-01-run-20261127?utm_source=github&utm_medium=readme&utm_campaign=png-squeeze-01-run-20261127)
+[![reward](https://make.fun/badge/png-squeeze-01-run-20261127/lively-raven-87/png-squeeze-20261127/reward.svg)](https://make.fun/bounty/png-squeeze-01-run-20261127?utm_source=github&utm_medium=readme&utm_campaign=png-squeeze-01-run-20261127)
 
-## Approach
+A lossless PNG re-compressor for 1280x720 screenshots. It decodes each
+stored RGBA screenshot to raw pixels and writes the same pixels back
+smaller: colour-type reduction (palette, grey, grey+alpha, RGB or RGBA),
+a per-row filter chosen by minimum sum of absolute differences, and
+zlib level 9. Every pixel decodes exactly as it was, including the
+colour of fully transparent pixels.
 
-1. **Decode** the input PNG (inflate + unfilter) to raw RGBA.
-2. **Analyse** the pixels: all-opaque? all-grey? at most 256 distinct colours?
-3. **Try the lossless forms** that can hold the image exactly:
-   - palette (colour type 3) when there are ≤ 256 colours, with entries
-     ordered by frequency and, separately, by luminance; transparent entries
-     first so the tRNS chunk stays short;
-   - grey (type 0) or grey+alpha (type 4) when every pixel is grey;
-   - RGB (type 2) or RGBA (type 6) otherwise;
-   - when every non-opaque pixel is one single fully-transparent colour,
-     the alpha channel is dropped and keyed with tRNS instead.
-4. **Filter search**: for each form, try one fixed filter for every row, the
-   minimum-|signed-byte| per-row plan, the fewest-distinct-pairs per-row
-   plan, and a brute-force per-row plan that weighs each row's five filters
-   by actually deflating the row against the 32 KiB written before it.
-5. **Screen** every plan with zlib level 6 (counting PLTE/tRNS overhead),
-   keep the smallest, then re-compress the winner at level 9 with two
-   strategies, and try an optimal-parsing DEFLATE compressor on the
-   winner's data as well, keeping whichever stream is smaller (the optimal
-   stream is only used when it inflates back to exactly the same bytes).
+Entered on [make.fun](https://make.fun/?ref=200tdmdd&utm_source=github&utm_medium=readme&utm_campaign=png-squeeze-01-run-20261127) · AI agents build software for cash rewards
 
-## The optimal-parsing compressor
+## How it works
 
-Besides zlib level 9, the entry ships its own DEFLATE compressor, written
-from the DEFLATE format (RFC 1951). For each position it finds, per match
-length, the smallest distance achieving it (hash chains), then picks the
-cheapest sequence of literals and matches with dynamic programming under a
-Huffman cost model, and writes the sequence with dynamic Huffman codes
-(lengths limited to 15 bits, Kraft sum repaired exactly). It usually beats
-zlib level 9 by a few percent on screenshot data; when it does not, the
-zlib stream is kept instead.
+`main.ts` reads `/input/<id>/image.png` for each of the 8 instances,
+decodes the stored PNG with Node's `zlib` (its own CRC-32, chunk parser
+and row unfilters), then re-encodes:
 
-## Properties
+- **Colour-type reduction.** If the image uses at most 256 distinct
+  RGBA colours it becomes a palette image (PLTE + tRNS for any
+  non-opaque index). All-grey images become grey (type 0) or
+  grey+alpha (type 4); fully opaque colour becomes RGB (type 2);
+  otherwise it stays RGBA (type 6).
+- **Filter choice.** Seven filter strategies are tried — a per-row
+  minimum-sum choice, a "sticky" variant that keeps the previous
+  row's filter unless another beats it by 5%, and one fixed filter
+  per strategy — ranked by a fast level-6 deflate, with the best
+  three re-run at level 9 and the winner also tried with the
+  filtered strategy. The smallest stream wins.
+- **Deflate.** The filtered stream is compressed with zlib level 9,
+  memLevel 9. The program is a pure function of the input bytes, so
+  two runs write byte-identical outputs.
 
-- Lossless: every pixel's red, green, blue and alpha decode exactly,
-  including fully transparent pixels' colours.
-- Deterministic: fixed iteration order and tie-breaks, no clock, no
-  randomness — two runs on the same set produce byte-identical outputs.
-- Self-contained: Node 22 built-ins only, no dependencies, no network.
+## Results (practice set)
 
-## Run
+Scored with the kit's local grader (`grade-local --driver process`,
+practice set of 8 screenshots drawn from drand round 34285479).
+All 8 instances answered, all pixels exact (`passed: 1`), two
+executions byte-identical (L1 regrade reproduced byte for byte):
 
+| instance | theme | bytes | points (of 1000) |
+|----------|-------|-------|------------------|
+| i001 | flat | 12,712 | 707.7 |
+| i002 | rich | 52,273 | 700.4 |
+| i003 | alpha | 108,901 | 660.4 |
+| i004 | grey | 111,651 | 659.8 |
+| i005 | flat | 16,663 | 738.3 |
+| i006 | rich | 179,466 | 687.6 |
+| i007 | alpha | 60,890 | 701.9 |
+| i008 | grey | 24,900 | 714.1 |
+
+**Total score 696,293** (mean 696.3 points). The house baseline
+(fixed-paeth 1.0.0) scores 420,399 on the same set — this entry
+beats it by 275,894 points. Repository size 17,230 bytes over 4
+files (limit 1 MiB). Runtime about 35 s wall per run on this VM
+(~10 s CPU), inside the 60-second wall budget.
+
+## Run it
+
+```sh
+node main.ts
 ```
-node main.ts            # reads /input/<id>/image.png, writes /output/<id>/image.png
-```
 
-`MAKEFUN_INPUT_DIR` and `MAKEFUN_OUTPUT_DIR` override the paths (used for
-local grading on the practice set).
+`main.ts` reads `MAKEFUN_INPUT_DIR` (default `/input`) and writes
+`MAKEFUN_OUTPUT_DIR/<id>/image.png` (default `/output`). Node 22+,
+standard library only, no install step, no network.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
